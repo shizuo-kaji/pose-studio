@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f5f5f9" />
+    <title data-i18n="pageTitle">Pose Studio — Mesh workbench</title>
+  </head>
+  <body>
+    <header class="top-bar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>Pose Studio</span><span class="brand-subtitle" data-i18n="brandSubtitle">Mesh workbench</span></div>
+      <div class="top-actions">
+        <button type="button" class="button secondary" id="import-button" data-icon="upload" aria-label="Import OBJ" title="Import OBJ" data-i18n-aria-label="importObj" data-i18n-title="importObj"><span data-i18n="importObj">Import OBJ</span></button>
+        <button type="button" class="button secondary" id="export-button" data-icon="download" aria-label="Export OBJ" title="Export OBJ" data-i18n-aria-label="exportObj" data-i18n-title="exportObj"><span data-i18n="exportObj">Export OBJ</span></button>
+        <input hidden type="file" accept=".obj" id="file-input" />
+        <label class="language-switch" for="language-select">
+          <span class="language-caption" data-i18n="language">Language</span>
+          <select id="language-select">
+            <option value="en" lang="en">English</option>
+            <option value="ja" lang="ja">日本語</option>
+          </select>
+        </label>
+      </div>
+    </header>
+
+    <main class="workbench">
+      <div class="workspace-header">
+        <div>
+          <h1 id="mesh-title">Penguin</h1>
+          <p id="mesh-description">A little penguin with expressive flippers.</p>
+        </div>
+        <div class="mode-switch" role="group" aria-label="Workspace mode" data-i18n-aria-label="workspaceMode">
+          <button id="mode-deform" type="button" aria-pressed="true" data-icon="deform"><span data-i18n="modeDeform">Deform</span></button>
+          <button id="mode-interpolate" type="button" aria-pressed="false" data-icon="interpolate"><span data-i18n="modeInterpolate">Interpolate</span></button>
+        </div>
+      </div>
+
+      <div class="workspace">
+        <aside class="panel examples-panel" aria-labelledby="examples-title">
+          <div class="panel-header examples-heading"><h2 id="examples-title" data-i18n="meshes">Meshes</h2><span data-icon="layers" aria-hidden="true"></span></div>
+          <div class="example-list" id="example-list"></div>
+          <div class="studies">
+            <h2 data-i18n="explore">Explore</h2>
+            <button class="study-card" id="open-study" type="button" aria-pressed="false">
+              <span class="study-symbol" data-icon="orbit" aria-hidden="true"></span>
+              <span><strong data-i18n="halfTurnStudy">Half-turn study</strong><small data-i18n="halfTurnStudySummary">Compare a 180° turn</small></span>
+            </button>
+            <button class="study-card" id="open-mixer" type="button">
+              <span class="study-symbol mix-symbol" data-icon="polygon" aria-hidden="true"></span>
+              <span><strong data-i18n="poseMixer">Pose mixer</strong><small data-i18n="poseMixerSummary">Explore N-way weights</small></span>
+            </button>
+          </div>
+          <div class="navigation-tips">
+            <h3 data-i18n="viewControls">View controls</h3>
+            <div><span data-icon="orbit" aria-hidden="true"></span><span data-i18n="orbitTip">Drag background to orbit</span></div>
+            <div><span data-icon="mouse" aria-hidden="true"></span><span data-i18n="zoomTip">Scroll to zoom</span></div>
+          </div>
+        </aside>
+
+        <section class="viewport-panel" aria-label="3D viewport" data-i18n-aria-label="viewport">
+          <div id="viewport"></div>
+          <div class="viewport-top">
+            <div class="viewport-label"><span data-icon="box" aria-hidden="true"></span><span id="viewport-caption">Perspective</span></div>
+            <div class="view-actions">
+              <button type="button" id="difference" data-icon="difference" class="button viewport-button lens-button" aria-pressed="false" title="Show vertex displacement" aria-label="Difference map" data-i18n-title="differenceTip" data-i18n-aria-label="differenceMap"><span data-i18n="difference">Difference</span></button>
+              <button type="button" id="wireframe" data-icon="wire" class="icon-button viewport-button" title="Wireframe" aria-label="Wireframe" data-i18n-title="wireframe" data-i18n-aria-label="wireframe" aria-pressed="false"></button>
+              <button type="button" id="frame-view" data-icon="focus" class="icon-button viewport-button" title="Fit mesh to view" aria-label="Fit mesh to view" data-i18n-title="frame" data-i18n-aria-label="frame"></button>
+            </div>
+          </div>
+          <div id="handle-tools" class="handle-tools" role="group" aria-label="Transform tool" data-i18n-aria-label="transformTool" hidden>
+            <button type="button" id="handle-move" aria-pressed="true" aria-keyshortcuts="W" title="Move (W)" data-i18n-title="moveTip" data-icon="move"><span data-i18n="move">Move</span></button>
+            <button type="button" id="handle-rotate" aria-pressed="false" aria-keyshortcuts="E" title="Rotate (E)" data-i18n-title="rotateTip" data-icon="rotate"><span data-i18n="rotate">Rotate</span></button>
+            <button type="button" id="handle-scale" aria-pressed="false" aria-keyshortcuts="R" title="Scale probe (R)" data-i18n-title="scaleTip" data-icon="scale" hidden><span data-i18n="scale">Scale</span></button>
+          </div>
+          <div class="difference-key" id="difference-key" hidden>
+            <strong id="difference-title">Distance from bind shape</strong>
+            <div class="difference-ramp"></div>
+            <div class="scale-ends"><span>0</span><span id="difference-scale"></span></div>
+            <span id="difference-metrics"></span>
+            <label><input type="checkbox" id="baseline-wire"><span data-i18n="referenceWire">Reference wire</span></label>
+          </div>
+          <div class="viewport-bottom">
+            <div class="viewport-label mesh-stats" id="mesh-stats"></div>
+            <div id="viewport-hint" class="viewport-hint">Drag a handle to shape the mesh</div>
+            <button type="button" id="peek-linear" class="button viewport-button lens-button" aria-pressed="false" title="Hold to see the same weights with vertex-linear interpolation" data-i18n-title="peekLinearTip" hidden>Hold for linear</button>
+          </div>
+          <div id="viewport-error" class="viewport-message" hidden></div>
+          <div id="transport-feedback" class="viewport-message" role="status" hidden></div>
+        </section>
+
+        <aside class="panel inspector-panel" aria-label="Inspector" data-i18n-aria-label="inspector">
+          <section id="deform-inspector">
+            <div class="deform-method">
+              <label class="field-label" for="deform-method" data-i18n="deformer">Deformer</label>
+              <select id="deform-method" aria-describedby="deformer-help">
+                <option value="arap" data-i18n="surfaceArap">Surface ARAP</option>
+                <option value="dq" data-i18n="dqSkinning">DQ Skinning</option>
+                <option value="collision" data-i18n="collision">Collision</option>
+                <option value="probe" data-i18n="probe">Probe</option>
+                <option value="cage" data-i18n="cage">Cage</option>
+                <option value="poisson">Poisson MLS</option>
+                <option value="flow">ShapeFlow</option>
+              </select>
+              <p id="deformer-help" class="field-help" hidden></p>
+            </div>
+            <div id="flow-controls" class="algorithm-fields" hidden>
+              <label class="field-label" for="flow-target" data-i18n="flowTarget">Target pose</label>
+              <select id="flow-target"></select>
+              <label class="range-label" for="flow-amount"><span data-i18n="flowAmount">Flow progress</span><output id="flow-percent" for="flow-amount">0%</output></label>
+              <input type="range" id="flow-amount" min="0" max="1" step=".01" value="0">
+              <label class="field-label" for="flow-attraction" data-i18n="flowAttraction">Target attraction</label>
+              <input type="number" id="flow-attraction" min="0" max="10" step=".25" value="5">
+            </div>
+            <div class="panel-header" id="handles-header">
+              <div><h2 id="handles-title">Handles</h2><p data-i18n="editHandleTip">Drag a point or edit its offset.</p></div>
+              <button id="add-handle" type="button" class="icon-button pale-button" data-icon="plus" aria-label="Add handle" title="Add handle" aria-pressed="false"><span id="add-cage-label" data-i18n="addCagePoint" hidden>Add point</span></button>
+            </div>
+            <div id="handle-list" class="handle-list" role="group" aria-label="Mesh handles" data-i18n-aria-label="meshHandles"></div>
+            <div class="offset-section" id="handle-transform">
+              <div class="offset-heading"><h3 id="transform-heading">Offset</h3><div class="handle-actions">
+                <button id="pin-handle" type="button" class="icon-button" data-icon="pin" title="Pin handle" aria-label="Pin handle" aria-pressed="false"></button>
+                <button id="remove-handle" type="button" class="icon-button" data-icon="trash" title="Remove handle" aria-label="Remove handle" data-i18n-title="removeHandle" data-i18n-aria-label="removeHandle"></button>
+              </div></div>
+              <div class="axes" id="offset-axes">
+                <label><span class="axis-x">X</span><input id="offset-x" aria-label="X offset" data-i18n-aria-label="offsetX" type="number" step="0.05" inputmode="decimal" /></label>
+                <label><span class="axis-y">Y</span><input id="offset-y" aria-label="Y offset" data-i18n-aria-label="offsetY" type="number" step="0.05" inputmode="decimal" /></label>
+                <label><span class="axis-z">Z</span><input id="offset-z" aria-label="Z offset" data-i18n-aria-label="offsetZ" type="number" step="0.05" inputmode="decimal" /></label>
+              </div>
+              <div id="rotation-controls" hidden>
+                <div class="axes">
+                  <label><span class="axis-x">X</span><input id="rotation-x" aria-label="X rotation in degrees" data-i18n-aria-label="rotationX" type="number" step="5" inputmode="decimal" /></label>
+                  <label><span class="axis-y">Y</span><input id="rotation-y" aria-label="Y rotation in degrees" data-i18n-aria-label="rotationY" type="number" step="5" inputmode="decimal" /></label>
+                  <label><span class="axis-z">Z</span><input id="rotation-z" aria-label="Z rotation in degrees" data-i18n-aria-label="rotationZ" type="number" step="5" inputmode="decimal" /></label>
+                </div>
+              </div>
+              <div class="axes" id="scale-axes" hidden>
+                <label><span class="axis-x">X</span><input id="scale-x" aria-label="X scale factor" data-i18n-aria-label="scaleX" type="number" min=".01" max="100" step=".01" inputmode="decimal" /></label>
+                <label><span class="axis-y">Y</span><input id="scale-y" aria-label="Y scale factor" data-i18n-aria-label="scaleY" type="number" min=".01" max="100" step=".01" inputmode="decimal" /></label>
+                <label><span class="axis-z">Z</span><input id="scale-z" aria-label="Z scale factor" data-i18n-aria-label="scaleZ" type="number" min=".01" max="100" step=".01" inputmode="decimal" /></label>
+              </div>
+            </div>
+            <div class="rig-controls" id="rig-controls" hidden>
+              <label><span id="radius-label">Radius</span><input id="rig-radius" type="number" min=".001" max="100" step=".05" /></label>
+              <label id="strength-field"><span id="strength-label">Strength</span><input id="rig-strength" type="number" min="0" max="1" step=".05" /></label>
+            </div>
+            <div class="history-bar">
+              <button type="button" class="icon-button" id="undo" data-icon="undo" title="Undo" aria-label="Undo" data-i18n-title="undo" data-i18n-aria-label="undo"></button>
+              <button type="button" class="icon-button" id="redo" data-icon="redo" title="Redo" aria-label="Redo" data-i18n-title="redo" data-i18n-aria-label="redo"></button>
+              <button type="button" class="text-button" id="restore-pose" data-icon="reset"><span data-i18n="revertEdits">Revert edits</span></button>
+            </div>
+          </section>
+
+          <section id="interpolate-inspector" hidden>
+            <div class="panel-header"><div><h2 data-i18n="interpolation">Interpolation</h2><p data-i18n="interpolationSummary">Preview motion across saved poses.</p></div><span class="blend-mark" data-icon="interpolate" aria-hidden="true"></span></div>
+            <div class="blend-details">
+              <label class="field-label" for="blend-method" data-i18n="method">Method</label>
+              <select id="blend-method">
+                <option value="shape" data-i18n="shapePreserving">Shape-preserving</option>
+                <option value="linear" data-i18n="linear">Linear</option>
+                <option value="nway" data-i18n="nwayBlend">N-way Blend</option>
+                <option value="matching" data-i18n="shapeMatching">Shape Matching</option>
+                <option value="transport" data-i18n="optimalTransport">Optimal Transport</option>
+              </select>
+              <div id="transport-inputs" class="algorithm-fields" hidden>
+                <div class="transport-field" id="transport-mode-field">
+                  <label class="field-label" for="transport-mode" data-i18n="transportMode">Transport mode</label>
+                  <select id="transport-mode">
+                    <option value="triangle" data-i18n="transportTriangle" selected>Three-shape blend</option>
+                    <option value="pair" data-i18n="transportPair">Two-shape blend</option>
+                  </select>
+                </div>
+                <div class="transport-field">
+                  <label class="field-label" for="transport-from" id="transport-first-label">Shape 1</label>
+                  <select id="transport-from"></select>
+                </div>
+                <div class="transport-field">
+                  <label class="field-label" for="transport-to" id="transport-second-label">Shape 2</label>
+                  <select id="transport-to"></select>
+                </div>
+                <div class="transport-field" id="transport-third-field">
+                  <label class="field-label" for="transport-third" data-i18n="transportThird">Shape 3</label>
+                  <select id="transport-third"></select>
+                </div>
+                <button class="button secondary" id="transport-import" type="button" data-icon="upload"><span data-i18n="importCloud">Add OBJ or XYZ</span></button>
+                <input id="cloud-file" type="file" accept=".obj,.xyz" hidden>
+              </div>
+              <div id="mixer" hidden>
+                <div id="blend-pad"></div>
+                <details class="weight-details">
+                  <summary data-i18n="weightSliders">Weight sliders</summary>
+                  <div id="blend-weights" class="blend-weights" role="group" aria-label="Pose weights" data-i18n-aria-label="poseWeights"></div>
+                </details>
+              </div>
+              <dl id="transition-details" class="transition-details">
+                <div><dt data-i18n="from">From</dt><dd id="segment-from">—</dd></div>
+                <div><dt data-i18n="to">To</dt><dd id="segment-to">—</dd></div>
+              </dl>
+              <p id="interpolate-help">Scrub the timeline to inspect the in-between shapes.</p>
+            </div>
+          </section>
+        </aside>
+
+        <section class="panel poses-panel" aria-labelledby="poses-title">
+          <div id="transport-playback" role="group" aria-labelledby="transport-title" hidden>
+            <div class="panel-header">
+              <h2 id="transport-title" data-i18n="particleBlend">Particle blend</h2>
+              <button id="close-transport-study" type="button" class="button secondary" data-i18n="leaveStudy" hidden>Leave study</button>
+            </div>
+            <div id="transport-pair-panel" hidden>
+              <div class="playback">
+                <button type="button" class="icon-button play-button" id="transport-play"></button>
+                <input type="range" id="transport-time" min="0" max="1" value=".5" step=".001" aria-label="Transport progress" data-i18n-aria-label="transportTime">
+                <output id="transport-percent" for="transport-time">50%</output>
+              </div>
+              <div class="transport-endpoints"><span id="transport-start-name"></span><span id="transport-end-name"></span></div>
+            </div>
+            <div id="transport-triangle-panel"><div id="transport-pad"></div></div>
+          </div>
+          <div class="panel-header poses-header">
+            <div class="poses-title-row"><h2 id="poses-title">Saved poses</h2><span id="pose-count" class="pose-count"></span></div>
+            <button id="close-study" type="button" class="button secondary" data-i18n="leaveStudy" hidden>Leave study</button>
+            <button id="save-pose" type="button" class="button primary" data-icon="plus"><span data-i18n="savePose">Save pose</span></button>
+          </div>
+          <p class="study-prompt" id="study-prompt" hidden></p>
+          <div id="playback" class="playback" hidden>
+            <button id="play" type="button" class="icon-button play-button" data-icon="play" title="Play" aria-label="Play"></button>
+            <input id="timeline-range" aria-label="Pose timeline" data-i18n-aria-label="poseTimeline" type="range" min="0" max="2" value="0" step="0.001" />
+            <output id="timeline-position" for="timeline-range">0%</output>
+          </div>
+          <div class="pose-list" id="pose-list"></div>
+        </section>
+      </div>
+      <div id="status" class="status-line" role="status" aria-live="polite"></div>
+    </main>
+
+    <dialog id="pose-dialog" aria-labelledby="pose-dialog-title">
+      <form id="pose-form">
+        <h2 id="pose-dialog-title" data-i18n="poseDialogTitle">Save a pose</h2>
+        <label class="field-label" for="pose-name" data-i18n="poseName">Pose name</label>
+        <input id="pose-name" required maxlength="36" autocomplete="off" />
+        <div class="dialog-actions">
+          <button class="button secondary" id="cancel-save" type="button" data-i18n="cancel">Cancel</button>
+          <button class="button primary" type="submit" data-icon="plus"><span data-i18n="savePose">Save pose</span></button>
+        </div>
+      </form>
+    </dialog>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
