@@ -35,6 +35,7 @@ const scaleInputs = ['scale-x', 'scale-y', 'scale-z'].map(input);
 const handleModes = ['move', 'rotate', 'scale'] as const;
 const handleToolKeys: Partial<Record<string, HandleGizmoMode>> = { w: 'move', e: 'rotate', r: 'scale' };
 const deformSelect = element<HTMLSelectElement>('deform-method');
+const weightModeSelect = element<HTMLSelectElement>('weight-mode');
 const flowTargetSelect = element<HTMLSelectElement>('flow-target');
 const flowAmountInput = input('flow-amount');
 const flowAttractionInput = input('flow-attraction');
@@ -109,9 +110,9 @@ let suggestedPoseNumber: number | null = null;
 function inTransport() { return mode === 'interpolate' && blendMethod === 'transport'; }
 
 const transportPad = new BlendPad(element('transport-pad'), weights => transport.setWeights(weights), 'shapes');
-const transport: TransportSession = new TransportSession(engine, (points, frame) => {
+const transport: TransportSession = new TransportSession(engine, (points, frame, colors, framingEndpoints) => {
   if (!inTransport()) return;
-  viewport?.showParticles(points, frame);
+  viewport?.showParticles(points, frame, colors, framingEndpoints);
   if (currentStatus === transportErrorStatus) status('');
   transportErrorStatus = null;
   refreshTransportFeedback();
@@ -480,6 +481,12 @@ function refreshRigFields(method: DeformMethod, disabled: boolean) {
   help.textContent = methodHelp(method);
   help.hidden = !help.textContent;
   const hasGizmo = methodHasRotation(method);
+  element('weight-mode-field').hidden = !hasGizmo;
+  weightModeSelect.disabled = disabled;
+  weightModeSelect.value = draft?.rig?.weightMode ?? 'euclidean';
+  element('weight-mode-help').textContent = weightModeSelect.value === 'laplacian'
+    ? tr('Influence spreads along connected faces.', 'つながった面に沿って影響が広がります。')
+    : tr('Influence follows straight-line distance to each handle.', 'ハンドルからの直線距離で影響が決まります。');
   const activeTool = activeHandleTool(method);
   element('handle-tools').hidden = !hasGizmo || mode !== 'deform';
   button('handle-scale').hidden = method !== 'probe';
@@ -1140,6 +1147,7 @@ function requestDeformation(final: boolean, rollback?: EditablePose) {
     iterations: final ? 12 : rest.length > 15_000 ? 1 : 2,
     rig: rig ? {
       method: rig.method,
+      weightMode: rig.weightMode,
       key: key!,
       rest,
       radius: rig.radius,
@@ -1149,6 +1157,7 @@ function requestDeformation(final: boolean, rollback?: EditablePose) {
       flowAmount: rig.flowAmount,
       controls: current.handles.map((handle, i) => ({
         anchor: handleAnchor(rest, handle),
+        vertex: handle.index >= 0 && !handle.anchor ? handle.index : undefined,
         offset: current.offsets[i],
         rotation: rig.rotations[i],
         scale: rig.scales?.[i],
@@ -1236,7 +1245,7 @@ function prepareTransport() {
   const { mesh: currentMesh, selected } = project;
   if (study) {
     const options = study.poses.map(pose => ({
-      id: pose.id, name: displayedPoseName(pose), positions: pose.positions, indices: currentMesh.indices,
+      id: pose.id, name: displayedPoseName(pose), positions: pose.positions, indices: currentMesh.indices, colors: currentMesh.colors,
     }));
     transport.enter(options, options[0].id, options[1].id, { key: study, progress: timeline });
     return;
@@ -1248,12 +1257,12 @@ function prepareTransport() {
     const poses = projects.get(mesh.id)?.poses ?? [];
     const name = meshName(mesh);
     if (!poses.length) {
-      options.push({ id: mesh.id + '/demo-0', name, positions: mesh.positions, indices: mesh.indices });
+      options.push({ id: mesh.id + '/demo-0', name, positions: mesh.positions, indices: mesh.indices, colors: mesh.colors });
     } else {
       for (const pose of poses) options.push({
         id: mesh.id + '/' + pose.id,
         name: pose.id === 'demo-0' ? name : `${name} · ${displayedPoseName(pose, mesh.id)}`,
-        positions: pose.positions, indices: mesh.indices,
+        positions: pose.positions, indices: mesh.indices, colors: mesh.colors,
       });
     }
   }
@@ -1261,7 +1270,7 @@ function prepareTransport() {
   if (draft && draft !== activePose()) {
     from = currentMesh.id + '/draft';
     options.unshift({ id: from, name: `${meshName(currentMesh)} · ${tr('Current edit', '編集中')}`,
-      positions: draft.positions, indices: currentMesh.indices });
+      positions: draft.positions, indices: currentMesh.indices, colors: currentMesh.colors });
   }
   const to = options.find(shape => !shape.id.startsWith(currentMesh.id + '/'))?.id ?? options[0].id;
   transport.enter(options, from, to, undefined, ['penguin/demo-0', 'spiral/demo-0', 'sprout/demo-0']);
@@ -1704,6 +1713,15 @@ for (const setting of ['radius', 'strength'] as const) {
     if (event.key === 'Enter') field.blur();
   });
 }
+weightModeSelect.addEventListener('change', () => {
+  if (!draft?.rig || !methodHasRotation(draft.rig.method) || editing || initializing) return;
+  const weightMode = weightModeSelect.value === 'laplacian' ? 'laplacian' : 'euclidean';
+  if (weightMode === (draft.rig.weightMode ?? 'euclidean')) return;
+  const previous = draft;
+  commitHistory(previous);
+  draft = { ...draft, rig: { ...draft.rig, weightMode } };
+  requestDeformation(true, previous);
+});
 flowTargetSelect.addEventListener('change', () => changeFlowSettings('flowTarget'));
 flowAttractionInput.addEventListener('change', () => changeFlowSettings('strength'));
 flowAttractionInput.addEventListener('keydown', event => {
@@ -1817,7 +1835,7 @@ button('export-button').addEventListener('click', () => {
     else stopPlayback();
     const particles = inTransport() ? transport.displayed : null;
     if (inTransport() && !particles) return;
-    const data = particles ? exportPointCloudObj(particles, 'Transport blend') : exportObj(project.mesh, shown);
+    const data = particles ? exportPointCloudObj(particles, 'Transport blend', transport.displayedColors) : exportObj(project.mesh, shown);
     const blob = new Blob([data], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');

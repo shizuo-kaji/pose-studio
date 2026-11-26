@@ -69,10 +69,12 @@ function mount(t, savedMode) {
     run(job) {
       return new Promise((resolve, reject) => {
         const shapes = job.type === 'transport-mix' ? job.shapes : [job.from, job.to];
-        jobs.push({ job, shapes, finish: () => resolve(shapes.map(shape => shape.positions)), reject });
+        jobs.push({ job, shapes, finish: (output = shapes.map(shape => shape.positions)) => resolve(output), reject });
       });
     },
-  }, (points, frame) => frames.push({ points: points?.slice() ?? null, frame }), error => errors.push(error), {
+  }, (points, frame, colors, framingEndpoints) => {
+    frames.push({ points: points?.slice() ?? null, frame, colors: colors?.slice(), framingEndpoints });
+  }, error => errors.push(error), {
     update(shapes, weights, disabled) { updates.push({ shapes, weights, disabled }); },
     modeChanged() { modeChanges.push(session.triangleMode); },
   });
@@ -274,4 +276,56 @@ test('adding a point file replaces only the final triangle slot and keeps the we
   jobs[1].finish();
   await setImmediate();
   assert.equal(session.displayed[0], 10);
+});
+
+test('pair scrubbing mixes aligned appearance while dense preview stays separate from the export cloud', async t => {
+  const { jobs, frames, session, change } = mount(t);
+  const a = { ...shape('a', 10), colors: Float32Array.of(1, 0, 0) };
+  const b = { ...shape('b', 20), texture: {
+    uv: new Float32Array(), width: 1, height: 1, pixels: Uint8ClampedArray.of(0, 0, 255, 255),
+  } };
+  session.enter([a, b], 'a', 'b');
+  const blue = Float64Array.of(0, 0, 1);
+  const finePositions = [Float64Array.of(9, 0, 0, 11, 0, 0), Float64Array.of(19, 0, 0, 21, 0, 0)];
+  const fineColors = [Float64Array.of(1, 0, 0, 0, 1, 0), Float64Array.of(0, 0, 1, 1, 1, 1)];
+  jobs[0].finish([a.positions, b.positions, Float64Array.from(a.colors), blue, ...finePositions, ...fineColors]);
+  await setImmediate();
+  assert.deepEqual(frames.at(-1).framingEndpoints, finePositions);
+  change('transport-time', '.75', 'input');
+  assert.deepEqual(session.displayed, Float64Array.of(17.5, 0, 0));
+  assert.deepEqual(session.displayedColors, Float32Array.of(.25, 0, .75));
+  assert.deepEqual(frames.at(-1).points, Float64Array.of(16.5, 0, 0, 18.5, 0, 0));
+  assert.deepEqual(frames.at(-1).colors, Float32Array.of(.25, 0, .75, .75, 1, .75));
+  assert.equal(frames.at(-1).framingEndpoints, undefined);
+  assert.equal(jobs.length, 1);
+
+  session.enter([a, { ...b, texture: { ...b.texture } }], 'a', 'b');
+  assert.equal(jobs.length, 1);
+  const changed = { ...b, texture: { ...b.texture, pixels: Uint8ClampedArray.of(0, 255, 0, 255) } };
+  session.enter([a, changed], 'a', 'b');
+  assert.equal(session.displayed, null);
+  assert.equal(session.displayedColors, undefined);
+  assert.equal(frames.at(-1).colors, undefined);
+  jobs[1].finish([a.positions, changed.positions, Float64Array.from(a.colors), Float64Array.of(0, 1, 0)]);
+  await setImmediate();
+  assert.deepEqual(session.displayedColors, Float32Array.of(.25, .75, 0));
+  assert.deepEqual(frames.at(-1).points, session.displayed);
+  assert.deepEqual(frames.at(-1).colors, session.displayedColors);
+});
+
+test('triangle weights blend appearance and positions without recomputing assignments', async t => {
+  const { jobs, frames, session } = mount(t);
+  const poses = [shape('a', 0), shape('b', 40), shape('c', 80)].map((pose, i) => ({
+    ...pose, colors: Float32Array.from([0, 1, 2], channel => Number(i === channel)),
+  }));
+  session.enter(poses, 'a', 'b', undefined, poses.map(pose => pose.id));
+  jobs[0].finish([...poses.map(pose => pose.positions), ...poses.map(pose => Float64Array.from(pose.colors))]);
+  await setImmediate();
+  session.setWeights([.125, .25, .625]);
+  assert.deepEqual(session.displayed, Float64Array.of(60, 0, 0));
+  assert.deepEqual(session.displayedColors, Float32Array.of(.125, .25, .625));
+  assert.deepEqual(frames.at(-1).colors, session.displayedColors);
+  session.setWeights([0, 0, 1]);
+  assert.deepEqual(session.displayedColors, poses[2].colors);
+  assert.equal(jobs.length, 1);
 });

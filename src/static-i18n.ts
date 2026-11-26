@@ -1,6 +1,11 @@
 import { getLocale } from './i18n';
 
 const messages = {
+  handleWeights: ['Handle weights', 'ハンドルの重み'],
+  euclideanWeights: ['Euclidean distance', 'ユークリッド距離'],
+  laplacianWeights: ['Surface Laplacian', '曲面ラプラシアン'],
+  textureImportHelp: ['For a texture, select the OBJ and its image together. Include the MTL if available.',
+    'テクスチャを使うには、OBJ と画像を一緒に選びます。MTL があれば一緒に選んでください。'],
   flowTarget: ['Target pose', '目標ポーズ'],
   flowAmount: ['Flow progress', 'フローの進行量'],
   flowAttraction: ['Target attraction', '目標への引力'],

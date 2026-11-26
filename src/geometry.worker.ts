@@ -5,8 +5,9 @@ import { SphereCollisionDeformer } from './algorithms/collision';
 import { PoissonMlsDeformer } from './algorithms/poisson-mls';
 import { PoseBlender } from './algorithms/pose-blending';
 import { ShapeFlow } from './algorithms/shape-flow';
-import { alignParticleClouds, ParticleTransport, sampleParticles } from './algorithms/optimal-transport';
+import { prepareParticleTransport } from './algorithms/optimal-transport';
 import { dualQuaternionSkinning, probeDeformation } from './algorithms/rig-deformation';
+import { SurfaceWeights } from './algorithms/surface-weights';
 import type { Job, Reply, Request } from './engine';
 
 const worker = self as unknown as {
@@ -26,6 +27,7 @@ let currentRig: {
   cage?: CageDeformer;
   collision?: SphereCollisionDeformer;
   poisson?: PoissonMlsDeformer;
+  surfaceWeights?: SurfaceWeights;
   flow?: { target: Float64Array; solver: ShapeFlow };
 } | undefined;
 const poses = new Map<string, Float64Array>();
@@ -38,13 +40,10 @@ function pose(id: string) {
 
 function compute(job: Job): Float64Array[] {
   if (job.type === 'transport-mix') {
-    return alignParticleClouds(job.shapes.map(({ positions, indices }) => sampleParticles(positions, indices)));
+    return prepareParticleTransport(job.shapes, true);
   }
   if (job.type === 'transport') {
-    const a = sampleParticles(job.from.positions, job.from.indices);
-    const b = sampleParticles(job.to.positions, job.to.indices);
-    const plan = new ParticleTransport(a, b);
-    return [plan.interpolate(0), plan.interpolate(1)];
+    return prepareParticleTransport([job.from, job.to]);
   }
   if (job.type === 'initialize') {
     indices = job.indices;
@@ -68,6 +67,8 @@ function compute(job: Job): Float64Array[] {
     if (currentRig?.key !== rig.key) currentRig = { key: rig.key, rest: rig.rest };
     const rest = currentRig.rest;
     const { controls, radius, strength } = rig;
+    const influence = rig.weightMode === 'laplacian' && (rig.method === 'dq' || rig.method === 'probe' || rig.method === 'poisson')
+      ? (currentRig.surfaceWeights ??= new SurfaceWeights(rest, indices)).forControls(controls, radius) : undefined;
     switch (rig.method) {
       case 'flow': {
         if (!rig.flowTarget || !rig.flowAmount) return [rest.slice()];
@@ -79,15 +80,15 @@ function compute(job: Job): Float64Array[] {
         currentRig.arap ??= new SurfaceDeformer(rest, indices);
         return [currentRig.arap.solve(job.constraints, options)];
       case 'dq':
-        return [dualQuaternionSkinning(rest, controls, radius)];
+        return [dualQuaternionSkinning(rest, controls, radius, influence)];
       case 'probe':
-        return [probeDeformation(rest, controls, radius, strength)];
+        return [probeDeformation(rest, controls, radius, strength, influence)];
       case 'cage':
         currentRig.cage ??= new CageDeformer(rest, controls.map(control => control.anchor), rig.cageFaces);
         return [currentRig.cage.deform(controls.map(control => control.offset))];
       case 'poisson':
         currentRig.poisson ??= new PoissonMlsDeformer(rest, indices);
-        return [currentRig.poisson.deform(controls, radius, strength, options.iterations < 5 ? 30 : 120)];
+        return [currentRig.poisson.deform(controls, radius, strength, options.iterations < 5 ? 30 : 120, influence)];
       case 'collision': {
         const control = controls[0];
         if (!control) return [rest.slice()];

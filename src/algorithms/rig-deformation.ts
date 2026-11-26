@@ -1,3 +1,5 @@
+import type { SurfaceInfluence } from './surface-weights';
+
 type Vector = readonly [number, number, number];
 type Quaternion = readonly [number, number, number, number];
 
@@ -5,6 +7,8 @@ export interface RigControl {
   anchor: Vector;
   offset: Vector;
   rotation: Vector;
+  /** Surface vertex index of the bind anchor, when the control is mesh-attached. */
+  vertex?: number;
   /** Probe scale along the control's local XYZ axes, before rotation. */
   scale?: Vector;
 }
@@ -67,11 +71,12 @@ function isZero(vector: Vector): boolean {
   return vector[0] === 0 && vector[1] === 0 && vector[2] === 0;
 }
 
-/** Approximate dual quaternion blending with Gaussian weights in the bind pose. */
+/** Approximate dual quaternion blending in the bind pose. */
 export function dualQuaternionSkinning(
   rest: Float64Array,
   joints: readonly RigControl[],
   radius: number,
+  influence?: SurfaceInfluence,
 ): Float64Array {
   validate(rest, joints, radius);
   const transforms = joints.map(({ anchor, offset, rotation }) => {
@@ -91,31 +96,47 @@ export function dualQuaternionSkinning(
   const result = rest.slice();
   if (transforms.every(transform => transform.neutral)) return result;
   const distances = new Float64Array(transforms.length);
+  const identity: Quaternion = [0, 0, 0, 1];
   for (let i = 0; i < rest.length; i += 3) {
     const x = rest[i], y = rest[i + 1], z = rest[i + 2];
     let nearest = 0;
-    for (let joint = 0; joint < transforms.length; joint++) {
-      const [ax, ay, az] = transforms[joint].anchor;
-      const distance = Math.hypot(x - ax, y - ay, z - az);
-      distances[joint] = distance;
-      if (distance < distances[nearest]) nearest = joint;
+    let uncovered = 0;
+    let closest = 0;
+    let reference: Quaternion;
+    if (influence) {
+      let covered = 0;
+      for (let joint = 0; joint < transforms.length; joint++) {
+        const weight = influence.fields[joint][i / 3];
+        distances[joint] = weight;
+        covered += weight;
+        if (weight > distances[nearest]) nearest = joint;
+      }
+      if (covered === 0) continue;
+      uncovered = Math.max(0, 1 - covered);
+      reference = uncovered > distances[nearest] ? identity : transforms[nearest].real;
+    } else {
+      for (let joint = 0; joint < transforms.length; joint++) {
+        const [ax, ay, az] = transforms[joint].anchor;
+        const distance = Math.hypot(x - ax, y - ay, z - az);
+        distances[joint] = distance;
+        if (distance < distances[nearest]) nearest = joint;
+      }
+      closest = distances[nearest];
+      if (!Number.isFinite(closest)) throw new RangeError('Joint distances exceed the numeric range.');
+      reference = transforms[nearest].real;
     }
 
-    const closest = distances[nearest];
-    if (!Number.isFinite(closest)) throw new RangeError('Joint distances exceed the numeric range.');
-    const reference = transforms[nearest].real;
-    let rx = 0, ry = 0, rz = 0, rw = 0;
+    let rx = 0, ry = 0, rz = 0, rw = uncovered * (reference[3] < 0 ? -1 : 1);
     let dx = 0, dy = 0, dz = 0, dw = 0;
     for (let joint = 0; joint < transforms.length; joint++) {
       const { real, dual } = transforms[joint];
       const distance = distances[joint];
-      // Removing the nearest squared distance avoids a zero-weight row at small radii or large distances.
-      const relativeSquared = distance === closest
-        ? 0
-        : ((distance - closest) / radius) * (distance / radius + closest / radius);
+      // Shifting the Gaussian by the nearest squared distance prevents underflow in Euclidean mode.
+      const magnitude = influence ? distance : distance === closest ? 1
+        : Math.exp(-0.5 * (((distance - closest) / radius) * (distance / radius + closest / radius)));
       const agreement = real[0] * reference[0] + real[1] * reference[1]
         + real[2] * reference[2] + real[3] * reference[3];
-      const weight = Math.exp(-0.5 * relativeSquared) * (agreement < 0 ? -1 : 1);
+      const weight = magnitude * (agreement < 0 ? -1 : 1);
       rx += weight * real[0];
       ry += weight * real[1];
       rz += weight * real[2];
@@ -170,6 +191,7 @@ export function probeDeformation(
   probes: readonly RigControl[],
   radius: number,
   strength: number,
+  influence?: SurfaceInfluence,
 ): Float64Array {
   validate(rest, probes, radius);
   if (!Number.isFinite(strength) || strength < 0 || strength > 1) {
@@ -178,8 +200,8 @@ export function probeDeformation(
   const result = rest.slice();
   if (strength === 0) return result;
   const fields = probes
-    .map(({ anchor, offset, rotation, scale = unitScale }) => ({
-      anchor, offset,
+    .map(({ anchor, offset, rotation, scale = unitScale }, index) => ({
+      anchor, offset, index,
       angular: rotationVector(eulerQuaternion(rotation)),
       stretch: [Math.log(scale[0]), Math.log(scale[1]), Math.log(scale[2])] as const,
     }))
@@ -193,13 +215,19 @@ export function probeDeformation(
     let tx = 0, ty = 0, tz = 0;
     let lx = 0, ly = 0, lz = 0;
     let sx = 0, sy = 0, sz = 0;
-    for (const { anchor, offset, angular, stretch } of fields) {
+    for (const { anchor, offset, angular, stretch, index } of fields) {
       const dx = x - anchor[0], dy = y - anchor[1], dz = z - anchor[2];
-      const t = Math.hypot(dx, dy, dz) / radius;
-      if (t >= 1) continue;
-      const edge = 1 - t;
-      // Reverse quintic smoothstep, whose first two derivatives vanish at the support boundary.
-      const weight = strength * edge * edge * edge * (1 + 3 * t + 6 * t * t);
+      let weight: number;
+      if (influence) {
+        weight = strength * influence.fields[index][i / 3];
+        if (weight === 0) continue;
+      } else {
+        const t = Math.hypot(dx, dy, dz) / radius;
+        if (t >= 1) continue;
+        const edge = 1 - t;
+        // Reverse quintic smoothstep, whose first two derivatives vanish at the support boundary.
+        weight = strength * edge * edge * edge * (1 + 3 * t + 6 * t * t);
+      }
       const ax = weight * angular[0], ay = weight * angular[1], az = weight * angular[2];
       wx += ax;
       wy += ay;

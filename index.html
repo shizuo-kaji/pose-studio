@@ -140,6 +140,13 @@
               </div>
             </div>
             <div class="rig-controls" id="rig-controls" hidden>
+              <label id="weight-mode-field" hidden><span data-i18n="handleWeights">Handle weights</span>
+                <select id="weight-mode" aria-describedby="weight-mode-help">
+                  <option value="euclidean" data-i18n="euclideanWeights">Euclidean distance</option>
+                  <option value="laplacian" data-i18n="laplacianWeights">Surface Laplacian</option>
+                </select>
+                <span id="weight-mode-help"></span>
+              </label>
               <label><span id="radius-label">Radius</span><input id="rig-radius" type="number" min=".001" max="100" step=".05" /></label>
               <label id="strength-field"><span id="strength-label">Strength</span><input id="rig-strength" type="number" min="0" max="1" step=".05" /></label>
             </div>
@@ -182,7 +189,8 @@
                   <select id="transport-third"></select>
                 </div>
                 <button class="button secondary" id="transport-import" type="button" data-icon="upload"><span data-i18n="importCloud">Add OBJ or XYZ</span></button>
-                <input id="cloud-file" type="file" accept=".obj,.xyz" hidden>
+                <input id="cloud-file" type="file" accept=".obj,.xyz,.mtl,.png,.jpg,.jpeg,.webp,.avif" multiple hidden>
+                <small class="texture-import-help" data-i18n="textureImportHelp">For a texture, select the OBJ and its image together. Include the MTL if available.</small>
               </div>
               <div id="mixer" hidden>
                 <div id="blend-pad"></div>

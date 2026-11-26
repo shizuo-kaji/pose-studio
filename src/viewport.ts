@@ -330,9 +330,9 @@ export class Viewport {
     this.frame();
   }
 
-  showParticles(positions: Float64Array | null, reframe = false): void {
+  showParticles(positions: Float64Array | null, reframe = false, colors?: Float32Array, endpoints?: readonly Float64Array[]): void {
     const wasVisible = this.particles.visible;
-    if (positions) this.particles.update(positions);
+    if (positions) this.particles.update(positions, colors, reframe);
     else this.particles.hide();
     if (!this.particleMode) {
       this.particleMode = true;
@@ -348,7 +348,14 @@ export class Viewport {
       this.setPicking(this.picking);
       this.refreshLocale();
     }
-    if (positions && (!wasVisible || reframe)) this.frame();
+    if (positions && (!wasVisible || reframe)) {
+      const bounds = this.particles.bounds();
+      if (endpoints) {
+        const endpointBounds = new Box3();
+        for (const xyz of endpoints) bounds.union(endpointBounds.setFromArray(xyz));
+      }
+      this.frame(bounds);
+    }
     this.dirty = true;
   }
 
@@ -443,10 +450,10 @@ export class Viewport {
     this.dirty = true;
   }
 
-  frame() {
+  frame(targetBounds?: Box3) {
     const particleMode = this.particleMode;
     if (particleMode ? !this.particles.visible : !this.hasMesh) return;
-    const bounds = particleMode ? this.particles.bounds() : this.meshBounds();
+    const bounds = targetBounds ?? (particleMode ? this.particles.bounds() : this.meshBounds());
     const sphere = bounds.getBoundingSphere(new Sphere());
     const radius = Math.max(sphere.radius, particleMode ? .08 : .001);
     fit(this.camera, sphere.center, radius, 1.08);
@@ -609,7 +616,7 @@ export class Viewport {
     if (this.controls.enabled) this.controls.update();
     if (!this.dirty) return;
     this.dirty = false;
-    if (this.particles.visible) this.particles.setView(this.controls.getDistance(), this.renderer.getPixelRatio());
+    if (this.particles.visible) this.particles.setView(this.controls.getDistance(), this.renderer.getPixelRatio(), this.renderer.domElement.clientHeight);
     this.renderer.render(this.scene, this.camera);
     if (this.particleMode) return;
     const projected = new Vector3();

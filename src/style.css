@@ -160,6 +160,10 @@ svg { display: block; width: 1.1em; height: 1.1em; flex: 0 0 auto; }
 .rig-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 5px; margin-top: 9px; }
 .rig-controls label { flex: 1 1 85px; display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 5px 6px 4px; border: 1px solid #e9e5f0; border-radius: 7px; background: #fbfaff; font-size: 12px; line-height: 1.1; color: #605b72; }
 .rig-controls input { min-width: 0; width: 100%; padding: 0; border: 0; background: transparent; color: var(--text); font-size: 14px; }
+.rig-controls #weight-mode-field { flex-basis: 100%; }
+#weight-mode-field select { width: 100%; min-height: 30px; font-size: 13px; }
+#weight-mode-help, .texture-import-help { color: var(--muted); font-size: 12px; line-height: 1.4; }
+.texture-import-help { grid-column: 1 / -1; }
 .history-bar { display: flex; align-items: center; gap: 2px; margin-top: 7px; }
 .history-bar .icon-button { width: 27px; height: 31px; font-size: 14px; }
 .history-bar .text-button { margin-left: auto; }

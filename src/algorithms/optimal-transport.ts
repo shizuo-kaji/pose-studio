@@ -1,7 +1,23 @@
+import type { SurfaceTexture, TransportInput } from '../engine';
+
 export const defaultParticleCount = 384;
 export const maxParticleCount = 768;
+export const detailParticlesPerSample = 8;
 
 type Triangle = readonly [number, number, number];
+interface ParticleData {
+  positions: Float64Array;
+  colors?: Float64Array;
+}
+interface ParticleCloud extends ParticleData {
+  detail?: ParticleData;
+}
+
+const neutralColor = [.58, .69, .9] as const;
+const srgbToLinear = Float64Array.from({ length: 256 }, (_, byte) => {
+  const value = byte / 255;
+  return value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4;
+});
 
 function checkCloud(positions: Float64Array): void {
   if (!positions.length || positions.length % 3 !== 0 || !positions.every(Number.isFinite)) {
@@ -31,7 +47,8 @@ function morton(x: number, y: number, z: number): number {
   return code;
 }
 
-function cloudSamples(positions: Float64Array, count: number): Float64Array {
+function cloudSamples(cloud: ParticleCloud, count: number): ParticleCloud {
+  const { positions } = cloud;
   const inputCount = positions.length / 3;
   const scale = absoluteScale(positions) || 1;
   const min = [Infinity, Infinity, Infinity];
@@ -51,15 +68,9 @@ function cloudSamples(positions: Float64Array, count: number): Float64Array {
   order.sort((a, b) => a.key - b.key || comparePoint(positions, a.index, b.index));
 
   // Stratify the empirical mass in a spatial order independent of input vertex order.
-  const result = new Float64Array(3 * count);
-  for (let i = 0; i < count; i++) {
-    const rank = Math.floor((i + .5) * inputCount / count);
-    const vertex = 3 * order[rank].index;
-    result[i * 3] = positions[vertex];
-    result[i * 3 + 1] = positions[vertex + 1];
-    result[i * 3 + 2] = positions[vertex + 2];
-  }
-  return result;
+  const sampleOrder = Uint32Array.from({ length: count }, (_, i) =>
+    order[Math.floor((i + .5) * inputCount / count)].index);
+  return permuteCloud(cloud, sampleOrder);
 }
 
 function radicalInverse(index: number, base: number): number {
@@ -72,42 +83,128 @@ function radicalInverse(index: number, base: number): number {
   return value;
 }
 
-function surfaceSamples(positions: Float64Array, indices: Uint32Array, count: number): Float64Array | null {
+function textureColor(texture: SurfaceTexture, u: number, v: number) {
+  const { width, height, pixels } = texture;
+  const repeat = texture.wrap === 'repeat';
+  const unit = (value: number) => repeat ? value - Math.floor(value) : Math.min(1, Math.max(0, value));
+  const texel = (index: number, size: number) => repeat ? (index + size) % size : Math.min(size - 1, Math.max(0, index));
+  // UVs originate at the bottom left. Image pixels originate at the top left.
+  const x = unit(u) * width - .5;
+  const y = (1 - unit(v)) * height - .5;
+  const left = Math.floor(x), top = Math.floor(y);
+  const sample = (i: number, j: number) => 4 * (width * texel(j, height) + texel(i, width));
+  const a = sample(left, top), b = sample(left + 1, top);
+  const c = sample(left, top + 1), d = sample(left + 1, top + 1);
+  const tx = x - left, ty = y - top;
+  const w0 = (1 - tx) * (1 - ty) * pixels[a + 3] / 255;
+  const w1 = tx * (1 - ty) * pixels[b + 3] / 255;
+  const w2 = (1 - tx) * ty * pixels[c + 3] / 255;
+  const w3 = tx * ty * pixels[d + 3] / 255;
+  const color = [0, 1, 2].map(axis =>
+    w0 * srgbToLinear[pixels[a + axis]] + w1 * srgbToLinear[pixels[b + axis]] +
+    w2 * srgbToLinear[pixels[c + axis]] + w3 * srgbToLinear[pixels[d + axis]]);
+  return { color, alpha: Math.min(1, w0 + w1 + w2 + w3) };
+}
+
+function surfaceSamples(
+  positions: Float64Array, indices: Uint32Array, colors: Float32Array | undefined,
+  texture: SurfaceTexture | undefined, count: number,
+): ParticleCloud | null {
   const scale = absoluteScale(positions) || 1;
   const points = positions.map(value => value / scale);
-  const faces: { triangle: Triangle; area: number }[] = [];
-  const compare = (a: number, b: number) => comparePoint(positions, a, b);
+  const faces: { corners: Triangle; area: number }[] = [];
+  const compare = (a: number, b: number) => comparePoint(positions, indices[a], indices[b]);
   for (let i = 0; i < indices.length; i += 3) {
-    const triangle = [indices[i], indices[i + 1], indices[i + 2]].sort(compare) as [number, number, number];
-    const [a, b, c] = triangle.map(index => index * 3);
+    const corners: [number, number, number] = [i, i + 1, i + 2];
+    corners.sort(compare);
+    const [a, b, c] = corners.map(corner => indices[corner] * 3);
     if (Math.max(a, b, c) >= points.length) throw new RangeError('A triangle refers to a missing vertex.');
     const x = points[b] - points[a], y = points[b + 1] - points[a + 1], z = points[b + 2] - points[a + 2];
     const u = points[c] - points[a], v = points[c + 1] - points[a + 1], w = points[c + 2] - points[a + 2];
     const area = Math.hypot(y * w - z * v, z * u - x * w, x * v - y * u);
-    if (area > 0) faces.push({ triangle, area });
+    if (area > 0) faces.push({ corners, area });
   }
   if (!faces.length) return null;
-  faces.sort(({ triangle: a }, { triangle: b }) => compare(a[0], b[0]) || compare(a[1], b[1]) || compare(a[2], b[2]));
+  faces.sort(({ corners: a }, { corners: b }) => compare(a[0], b[0]) || compare(a[1], b[1]) || compare(a[2], b[2]));
   const total = faces.reduce((sum, face) => sum + face.area, 0);
 
   const result = new Float64Array(count * 3);
+  const rgb = colors || texture ? new Float64Array(count * 3) : undefined;
+  const uv = texture?.uv;
   let face = 0;
   let mass = faces[0].area;
   for (let sample = 0; sample < count; sample++) {
     const target = total * ((sample + .5) / count);
     while (face + 1 < faces.length && mass < target) mass += faces[++face].area;
-    const [a, b, c] = faces[face].triangle;
+    const [i, j, k] = faces[face].corners;
+    const a = 3 * indices[i], b = 3 * indices[j], c = 3 * indices[k];
     // Uniform triangle area coordinates, stratified across the total surface area.
     const root = Math.sqrt(radicalInverse(sample + 1, 2));
     const slide = radicalInverse(sample + 1, 3);
     const w0 = 1 - root, w1 = root * (1 - slide), w2 = root * slide;
+    let mapped: ReturnType<typeof textureColor> | undefined;
+    if (texture && uv) {
+      const u = w0 * uv[2 * i] + w1 * uv[2 * j] + w2 * uv[2 * k];
+      const v = w0 * uv[2 * i + 1] + w1 * uv[2 * j + 1] + w2 * uv[2 * k + 1];
+      if (Number.isFinite(u) && Number.isFinite(v)) mapped = textureColor(texture, u, v);
+    }
     for (let axis = 0; axis < 3; axis++) {
-      const x = points[3 * a + axis], y = points[3 * b + axis], z = points[3 * c + axis];
+      const x = points[a + axis], y = points[b + axis], z = points[c + axis];
       const value = x * w0 + y * w1 + z * w2;
       result[3 * sample + axis] = scale * Math.min(Math.max(x, y, z), Math.max(Math.min(x, y, z), value));
+      if (rgb) {
+        const base = colors ? w0 * colors[a + axis] + w1 * colors[b + axis] + w2 * colors[c + axis] : 1;
+        const background = colors ? base : neutralColor[axis];
+        // Alpha changes appearance without discarding the equal-mass particle.
+        rgb[3 * sample + axis] = mapped ? base * mapped.color[axis] + (1 - mapped.alpha) * background : background;
+      }
     }
   }
-  return result;
+  return { positions: result, colors: rgb };
+}
+
+/** Group extra surface samples by nearest carrier and give each group the same number of display points. */
+function surfaceDetail(carriers: ParticleData, samples?: ParticleData): ParticleData {
+  const { positions, colors } = carriers;
+  const count = positions.length / 3;
+  const groups: number[][] = Array.from({ length: count }, () => []);
+  if (samples) {
+    const scale = Math.max(absoluteScale(positions), absoluteScale(samples.positions)) || 1;
+    const coarse = positions.map(value => value / scale);
+    for (let sample = 0; sample < samples.positions.length / 3; sample++) {
+      const x = samples.positions[3 * sample] / scale;
+      const y = samples.positions[3 * sample + 1] / scale;
+      const z = samples.positions[3 * sample + 2] / scale;
+      let best = 0;
+      let distance = Infinity;
+      for (let index = 0; index < count; index++) {
+        const dx = x - coarse[3 * index], dy = y - coarse[3 * index + 1], dz = z - coarse[3 * index + 2];
+        const squaredDistance = dx * dx + dy * dy + dz * dz;
+        if (squaredDistance < distance) {
+          distance = squaredDistance;
+          best = index;
+        }
+      }
+      groups[best].push(sample);
+    }
+  }
+
+  const detailPositions = new Float64Array(positions.length * detailParticlesPerSample);
+  const detailColors = colors || samples?.colors ? new Float64Array(detailPositions.length) : undefined;
+  for (const [index, group] of groups.entries()) {
+    const sampled = samples && group.length ? samples : carriers;
+    // Spatial order within a group supplies reproducible subpaths across matched carriers.
+    if (sampled === samples) group.sort((a, b) => comparePoint(sampled.positions, a, b));
+    for (let slot = 0; slot < detailParticlesPerSample; slot++) {
+      const original = group.length ? group[Math.floor((slot + .5) * group.length / detailParticlesPerSample)] : index;
+      const target = 3 * (index * detailParticlesPerSample + slot);
+      for (let axis = 0; axis < 3; axis++) {
+        detailPositions[target + axis] = sampled.positions[3 * original + axis];
+        if (detailColors) detailColors[target + axis] = sampled.colors?.[3 * original + axis] ?? neutralColor[axis];
+      }
+    }
+  }
+  return { positions: detailPositions, colors: detailColors };
 }
 
 /** Area-based equal-mass particles for triangles or deterministic empirical samples for an unordered cloud. */
@@ -116,16 +213,37 @@ export function sampleParticles(
   indices?: Uint32Array,
   count = defaultParticleCount,
 ): Float64Array {
+  return sampleParticleData({ positions, indices }, count).positions;
+}
+
+export function sampleParticleData(input: TransportInput, count = defaultParticleCount, displayDetail = false): ParticleCloud {
+  const { positions, indices, colors, texture } = input;
   checkCloud(positions);
   if (!Number.isInteger(count) || count < 1 || count > maxParticleCount) {
     throw new RangeError(`Particle count must be between 1 and ${maxParticleCount}.`);
   }
+  if (colors && (colors.length !== positions.length || !colors.every(Number.isFinite))) {
+    throw new RangeError('Expected one finite RGB color per vertex.');
+  }
   if (indices?.length) {
     if (indices.length % 3 !== 0) throw new RangeError('Expected packed XYZ positions and triangle indices.');
-    const samples = surfaceSamples(positions, indices, count);
-    if (samples) return samples;
+    if (texture && (!Number.isSafeInteger(texture.width) || !Number.isSafeInteger(texture.height)
+      || texture.width < 1 || texture.height < 1 || texture.pixels.length !== 4 * texture.width * texture.height
+      || texture.uv.length !== 2 * indices.length)) {
+      throw new RangeError('Expected a texture image and one UV pair per triangle corner.');
+    }
+    const samples = surfaceSamples(positions, indices, colors, texture, count);
+    if (samples) {
+      if (displayDetail) {
+        const candidates = surfaceSamples(positions, indices, colors, texture, 2 * count * detailParticlesPerSample);
+        samples.detail = surfaceDetail(samples, candidates ?? undefined);
+      }
+      return samples;
+    }
   }
-  return cloudSamples(positions, count);
+  const samples = cloudSamples({ positions, colors: colors ? Float64Array.from(colors) : undefined }, count);
+  if (displayDetail) samples.detail = surfaceDetail(samples);
+  return samples;
 }
 
 function centered(positions: Float64Array, scale: number): Float64Array {
@@ -201,16 +319,29 @@ function pointOrder(positions: Float64Array): number[] {
   return Array.from({ length: positions.length / 3 }, (_, i) => i).sort((a, b) => comparePoint(positions, a, b));
 }
 
-function permute(positions: Float64Array, order: ArrayLike<number>): Float64Array {
-  const result = new Float64Array(3 * order.length);
+function permute(positions: Float64Array, order: ArrayLike<number>, block = 3): Float64Array {
+  const result = new Float64Array(block * order.length);
   for (let i = 0; i < order.length; i++) {
-    const index = 3 * order[i];
-    result[3 * i] = positions[index];
-    result[3 * i + 1] = positions[index + 1];
-    result[3 * i + 2] = positions[index + 2];
+    const index = block * order[i];
+    for (let offset = 0; offset < block; offset++) result[block * i + offset] = positions[index + offset];
   }
   return result;
 }
+
+function permuteData(cloud: ParticleData, order: ArrayLike<number>, block = 3): ParticleData {
+  return {
+    positions: permute(cloud.positions, order, block),
+    colors: cloud.colors && permute(cloud.colors, order, block),
+  };
+}
+
+function permuteCloud(cloud: ParticleCloud, order: ArrayLike<number>): ParticleCloud {
+  const result: ParticleCloud = permuteData(cloud, order);
+  if (cloud.detail) result.detail = permuteData(cloud.detail, order, 3 * detailParticlesPerSample);
+  return result;
+}
+
+const identityOrder = (count: number) => Uint32Array.from({ length: count }, (_, i) => i);
 
 function inverse(order: ArrayLike<number>): Uint32Array {
   const result = new Uint32Array(order.length);
@@ -222,7 +353,7 @@ function matching(from: Float64Array, to: Float64Array): Uint32Array {
   const size = from.length / 3;
   const fromSpread = absoluteScale(from), toSpread = absoluteScale(to);
   if (!fromSpread || !toSpread || from.every((value, i) => value === to[i])) {
-    return Uint32Array.from({ length: size }, (_, i) => i);
+    return identityOrder(size);
   }
   const a = from.map(value => value / fromSpread);
   const b = to.map(value => value / toSpread);
@@ -238,8 +369,8 @@ function matching(from: Float64Array, to: Float64Array): Uint32Array {
   return assign(costs, size);
 }
 
-function match(from: Float64Array, to: Float64Array): Float64Array {
-  if (from.every((value, i) => value === to[i])) return to.slice();
+function matchOrder(from: Float64Array, to: Float64Array): Uint32Array {
+  if (from.every((value, i) => value === to[i])) return identityOrder(from.length / 3);
 
   // The centering translations are independent of the assignment and remove large constant terms.
   const scale = Math.max(absoluteScale(from), absoluteScale(to)) || 1;
@@ -248,7 +379,16 @@ function match(from: Float64Array, to: Float64Array): Float64Array {
   const a = centered(permute(from, fromOrder), scale);
   const b = centered(permute(to, toOrder), scale);
   const orderedMatches = matching(a, b);
-  return permute(to, inverse(fromOrder).map(row => toOrder[orderedMatches[row]]));
+  return inverse(fromOrder).map(row => toOrder[orderedMatches[row]]);
+}
+
+function alignPair(from: ParticleCloud, to: ParticleCloud): [ParticleCloud, ParticleCloud] {
+  const fromCount = from.positions.length / 3;
+  const toCount = to.positions.length / 3;
+  const count = Math.min(maxParticleCount, Math.max(fromCount, toCount));
+  const start = fromCount === count ? permuteCloud(from, identityOrder(count)) : cloudSamples(from, count);
+  const target = toCount === count ? to : cloudSamples(to, count);
+  return [start, permuteCloud(target, matchOrder(start.positions, target.positions))];
 }
 
 /** Balanced point-cloud transport prepared once for displacement interpolation. */
@@ -259,12 +399,9 @@ export class ParticleTransport {
   constructor(from: Float64Array, to: Float64Array) {
     checkCloud(from);
     checkCloud(to);
-    const fromCount = from.length / 3;
-    const toCount = to.length / 3;
-    const count = Math.min(maxParticleCount, Math.max(fromCount, toCount));
-    this.start = fromCount === count ? from.slice() : cloudSamples(from, count);
-    const target = toCount === count ? to : cloudSamples(to, count);
-    this.end = match(this.start, target);
+    const [start, end] = alignPair({ positions: from }, { positions: to });
+    this.start = start.positions;
+    this.end = end.positions;
   }
 
   interpolate(t: number): Float64Array {
@@ -300,19 +437,23 @@ function squaredJointCost(clouds: readonly Float64Array[]): number {
 
 /** A fixed equal-mass joint plan, in input order, for continuous barycentric particle mixing. */
 export function alignParticleClouds(input: readonly Float64Array[]): Float64Array[] {
+  for (const positions of input) checkCloud(positions);
+  return alignJoint(input.map(positions => ({ positions }))).map(cloud => cloud.positions);
+}
+
+function alignJoint(input: readonly ParticleCloud[]): ParticleCloud[] {
   if (input.length < 2 || input.length > 3) throw new RangeError('Joint transport requires two or three shapes.');
-  for (const cloud of input) checkCloud(cloud);
-  const count = Math.min(maxParticleCount, Math.max(...input.map(cloud => cloud.length / 3)));
+  const count = Math.min(maxParticleCount, Math.max(...input.map(cloud => cloud.positions.length / 3)));
   // Canonical ordering gives the same correspondence under a permutation of shapes or particles.
-  const marginals = input.map((cloud, index) => {
-    const points = cloud.length === 3 * count ? cloud : cloudSamples(cloud, count);
-    return { points: permute(points, pointOrder(points)), index };
+  const marginals = input.map((inputCloud, index) => {
+    const cloud = inputCloud.positions.length === 3 * count ? inputCloud : cloudSamples(inputCloud, count);
+    return { cloud: permuteCloud(cloud, pointOrder(cloud.positions)), index };
   });
-  marginals.sort((a, b) => compareClouds(a.points, b.points));
+  marginals.sort((a, b) => compareClouds(a.cloud.positions, b.cloud.positions));
   const size = marginals.length;
-  const scale = Math.max(...marginals.map(({ points }) => absoluteScale(points))) || 1;
-  const normalized = marginals.map(({ points }) => centered(points, scale));
-  const identity = Uint32Array.from({ length: count }, (_, i) => i);
+  const scale = Math.max(...marginals.map(({ cloud }) => absoluteScale(cloud.positions))) || 1;
+  const normalized = marginals.map(({ cloud }) => centered(cloud.positions, scale));
+  const identity = identityOrder(count);
   const pairs: Uint32Array[][] = normalized.map((_, a) => normalized.map((_, b) => a === b ? identity : new Uint32Array(0)));
   for (let a = 0; a < size; a++) {
     for (let b = a + 1; b < size; b++) {
@@ -362,7 +503,27 @@ export function alignParticleClouds(input: readonly Float64Array[]): Float64Arra
     if (!improved) break;
   }
 
-  const result: Float64Array[] = [];
-  marginals.forEach(({ points, index }, i) => { result[index] = permute(points, permutations[i]); });
+  const result: ParticleCloud[] = [];
+  marginals.forEach(({ cloud, index }, i) => { result[index] = permuteCloud(cloud, permutations[i]); });
+  return result;
+}
+
+function particleColors(cloud: ParticleData): Float64Array {
+  return cloud.colors ?? Float64Array.from({ length: cloud.positions.length }, (_, i) => neutralColor[i % 3]);
+}
+
+/** Worker reply in input order. Coarse positions, optional RGB, then optional display-only positions and RGB. */
+export function prepareParticleTransport(input: readonly TransportInput[], joint = input.length === 3): Float64Array[] {
+  if (!joint && input.length !== 2) throw new RangeError('Pair transport requires two shapes.');
+  const displayDetail = input.some(shape => shape.indices?.length && (shape.colors || shape.texture));
+  const clouds = input.map(shape => sampleParticleData(shape, defaultParticleCount, displayDetail));
+  const aligned = joint ? alignJoint(clouds) : alignPair(clouds[0], clouds[1]);
+  const positions = aligned.map(cloud => cloud.positions);
+  if (!input.some(shape => shape.colors || shape.texture)) return positions;
+  const result = positions.concat(aligned.map(particleColors));
+  if (displayDetail) {
+    const detail = aligned.map(cloud => cloud.detail!);
+    result.push(...detail.map(cloud => cloud.positions), ...detail.map(particleColors));
+  }
   return result;
 }

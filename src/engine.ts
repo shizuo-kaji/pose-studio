@@ -1,13 +1,21 @@
 import type { Constraint } from './algorithms/deformation';
 import type { RigControl } from './algorithms/rig-deformation';
 import type { CageTriangle } from './algorithms/cage-deformation';
-import type { DeformMethod } from './project';
+import type { DeformMethod, WeightMode } from './project';
+import type { SurfaceTexture } from './surface-texture';
+export type { SurfaceTexture } from './surface-texture';
 
 export type BlendMethod = 'shape' | 'linear' | 'nway' | 'matching' | 'transport';
-export interface TransportInput { positions: Float64Array; indices?: Uint32Array }
+export interface TransportInput {
+  positions: Float64Array;
+  indices?: Uint32Array;
+  colors?: Float32Array;
+  texture?: SurfaceTexture;
+}
 interface Seed { id: string; positions?: Float64Array; constraints?: readonly Constraint[] }
 interface RigJob {
   method: DeformMethod;
+  weightMode?: WeightMode;
   key: number;
   rest: Float64Array;
   controls: readonly RigControl[];

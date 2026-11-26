@@ -1,4 +1,5 @@
 import type { RigControl } from './rig-deformation';
+import type { SurfaceInfluence } from './surface-weights';
 
 type Vec3 = readonly [number, number, number];
 type PoissonControl = RigControl & { readonly pinned?: boolean };
@@ -10,6 +11,7 @@ interface Control {
   gradient: readonly number[];
   rotationScale: number;
   pinned: boolean;
+  vertex?: number;
 }
 
 interface Graph {
@@ -116,7 +118,7 @@ function alignBasis(covariance: Float64Array, basis: Float64Array): void {
   }
 }
 
-function fitField(rest: Float64Array, controls: readonly Control[], radius: number) {
+function fitField(rest: Float64Array, controls: readonly Control[], radius: number, influence?: SurfaceInfluence) {
   const count = rest.length / 3;
   const values = new Float64Array(rest.length);
   const gradients = new Float64Array(count * 9);
@@ -134,22 +136,32 @@ function fitField(rest: Float64Array, controls: readonly Control[], radius: numb
   for (let vertex = 0; vertex < count; vertex++) {
     const i = 3 * vertex;
     let nearest = Infinity;
-    let uncovered = 1;
-    for (let j = 0; j < controls.length; j++) {
-      const a = controls[j].anchor;
-      const squared = (a[0] - rest[i]) ** 2 + (a[1] - rest[i + 1]) ** 2 + (a[2] - rest[i + 2]) ** 2;
-      nearest = Math.min(nearest, squared);
-      uncovered *= 1 - Math.exp(-squared / width);
-      weights[j] = squared;
+    if (influence) {
+      let covered = 0;
+      for (let j = 0; j < controls.length; j++) {
+        const weight = influence.fields[j][vertex];
+        weights[j] = weight;
+        covered += weight;
+      }
+      support[vertex] = Math.min(1, covered);
+    } else {
+      let uncovered = 1;
+      for (let j = 0; j < controls.length; j++) {
+        const a = controls[j].anchor;
+        const squared = (a[0] - rest[i]) ** 2 + (a[1] - rest[i + 1]) ** 2 + (a[2] - rest[i + 2]) ** 2;
+        nearest = Math.min(nearest, squared);
+        uncovered *= 1 - Math.exp(-squared / width);
+        weights[j] = squared;
+      }
+      support[vertex] = 1 - uncovered;
     }
-    support[vertex] = 1 - uncovered;
     if (support[vertex] < 1e-10) continue;
 
     center.fill(0);
     offset.fill(0);
     let sum = 0;
     for (let j = 0; j < controls.length; j++) {
-      const w = Math.exp(-(weights[j] - nearest) / width);
+      const w = influence ? weights[j] : Math.exp(-(weights[j] - nearest) / width);
       weights[j] = w;
       sum += w;
       for (let axis = 0; axis < 3; axis++) {
@@ -285,7 +297,7 @@ export class PoissonMlsDeformer {
     this.graph = makeGraph(this.rest, indices);
   }
 
-  deform(controls: readonly PoissonControl[], radius: number, strength: number, iterations = 72): Float64Array {
+  deform(controls: readonly PoissonControl[], radius: number, strength: number, iterations = 72, influence?: SurfaceInfluence): Float64Array {
     if (!controls.length || strength === 0) return this.original.slice();
     if (!Number.isFinite(radius) || radius <= 0 || !Number.isFinite(strength) || strength < 0
       || !Number.isInteger(iterations) || iterations <= 0) throw new RangeError('Expected positive MLS radius and solver iterations, and finite nonnegative strength.');
@@ -303,7 +315,7 @@ export class PoissonMlsDeformer {
       const anchor: Vec3 = [(p[0] - this.center[0]) / this.scale, (p[1] - this.center[1]) / this.scale, (p[2] - this.center[2]) / this.scale];
       const gradient = normalizedRotationGradient(rotation, strength);
       if (![...offset, ...anchor, ...gradient].every(Number.isFinite)) throw new RangeError('A Poisson MLS control exceeds the mesh numeric range.');
-      return { anchor, offset, worldOffset, pinned, gradient, rotationScale: Math.min(1, Math.hypot(...gradient)) };
+      return { anchor, offset, worldOffset, pinned, vertex: control.vertex, gradient, rotationScale: Math.min(1, Math.hypot(...gradient)) };
     });
     if (motion.every(control => control.rotationScale === 0 && control.worldOffset.every(value => value === 0))) {
       return this.original.slice();
@@ -311,16 +323,34 @@ export class PoissonMlsDeformer {
 
     const constraints = new Map<number, Control>();
     const fixed = new Uint8Array(this.rest.length / 3);
-    for (const control of motion) {
-      for (let i = 0; i < fixed.length; i++) {
-        const error = Math.hypot(this.rest[3 * i] - control.anchor[0], this.rest[3 * i + 1] - control.anchor[1], this.rest[3 * i + 2] - control.anchor[2]);
-        if (error > 1e-9 || (fixed[i] && !control.pinned)) continue;
-        constraints.set(i, control);
-        fixed[i] = 1;
+    motion.forEach((control, j) => {
+      let vertex = control.vertex;
+      if (vertex === undefined) {
+        const error = (i: number) => Math.hypot(this.rest[3 * i] - control.anchor[0],
+          this.rest[3 * i + 1] - control.anchor[1], this.rest[3 * i + 2] - control.anchor[2]);
+        if (influence) {
+          const seed = influence.vertices[j];
+          if (error(seed) <= 1e-9) vertex = seed;
+        } else {
+          let closest = Infinity;
+          for (let i = 0; i < fixed.length; i++) {
+            const distance = error(i);
+            if (distance > 1e-9 || distance >= closest) continue;
+            closest = distance;
+            vertex = i;
+          }
+        }
       }
-    }
+      if (vertex === undefined) return;
+      if (!Number.isInteger(vertex) || vertex < 0 || vertex >= fixed.length) {
+        throw new RangeError('A rig control refers to a missing bind vertex.');
+      }
+      if (fixed[vertex] && !control.pinned) return;
+      constraints.set(vertex, control);
+      fixed[vertex] = 1;
+    });
 
-    const { values, gradients, support } = fitField(this.rest, motion, radius / this.scale);
+    const { values, gradients, support } = fitField(this.rest, motion, radius / this.scale, influence);
     const { from, to, weight, screen } = this.graph;
     const result = this.original.slice();
     for (let axis = 0; axis < 3; axis++) {
@@ -344,6 +374,7 @@ export class PoissonMlsDeformer {
       solve(this.graph, fixed, rhs, solution, Math.min(iterations, 400));
       for (let i = 0; i < solution.length; i++) {
         const offset = constraints.get(i)?.worldOffset[axis] ?? this.scale * solution[i];
+        if (offset === 0) continue;
         const point = result[3 * i + axis] + offset;
         if (!Number.isFinite(point)) throw new RangeError('Poisson MLS produced an out-of-range position.');
         result[3 * i + axis] = point;

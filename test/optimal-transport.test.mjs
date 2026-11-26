@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { alignParticleClouds, defaultParticleCount, maxParticleCount, ParticleTransport, sampleParticles } from '../src/algorithms/optimal-transport.ts';
+import {
+  alignParticleClouds, defaultParticleCount, detailParticlesPerSample, maxParticleCount, ParticleTransport,
+  prepareParticleTransport, sampleParticleData, sampleParticles,
+} from '../src/algorithms/optimal-transport.ts';
 
 function sortedPoints(positions) {
   return Array.from({ length: positions.length / 3 }, (_, index) =>
@@ -135,4 +138,113 @@ test('joint plans preserve world scale, tolerate different counts and reject inv
   });
   assert.throws(() => alignParticleClouds([onePoint]), /two or three shapes/);
   assert.throws(() => alignParticleClouds([onePoint, Float64Array.of(1, 2, Infinity)]), /finite packed XYZ/);
+});
+
+function expectRgb(colors, i, expected) {
+  for (let channel = 0; channel < 3; channel++) {
+    assert.ok(Math.abs(colors[3 * i + channel] - expected[channel]) < 1e-12);
+  }
+}
+
+const square = Float64Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0);
+const triangle = Uint32Array.of(0, 1, 2);
+
+test('surface attributes use the same barycentric weights and preserve corner UVs through face reordering', () => {
+  const colors = Float32Array.of(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0);
+  const sampled = sampleParticleData({ positions: square, indices: triangle, colors }, 24);
+  for (let i = 0; i < 24; i++) {
+    const [x, y] = sampled.positions.slice(3 * i, 3 * i + 2);
+    expectRgb(sampled.colors, i, [1 - x - y, x, y]);
+  }
+  const pixels = Uint8ClampedArray.of(
+    128, 0, 0, 255, 0, 255, 0, 255,
+    0, 0, 255, 255, 255, 255, 0, 255,
+  );
+  // Two neighboring triangles have independent UVs even at their shared vertices.
+  const top = [.25, .75, .25, .75, .25, .75], bottom = [.75, .25, .75, .25, .75, .25];
+  const texture = { uv: Float32Array.of(...top, ...bottom), width: 2, height: 2, pixels };
+  const seam = sampleParticleData({ positions: square, indices: Uint32Array.of(0, 1, 2, 1, 3, 2), texture }, 24);
+  const reordered = sampleParticleData({
+    positions: square, indices: Uint32Array.of(3, 1, 2, 2, 1, 0),
+    texture: { ...texture, uv: Float32Array.of(...bottom, ...top) },
+  }, 24);
+  assert.deepEqual(reordered, seam);
+  for (let i = 0; i < 24; i++) {
+    const [x, y] = seam.positions.slice(3 * i, 3 * i + 2);
+    expectRgb(seam.colors, i, x + y < 1 ? [((128 / 255 + .055) / 1.055) ** 2.4, 0, 0] : [1, 1, 0]);
+  }
+});
+
+test('the texture center bilinearly mixes linear texel colors and covers transparent texels with the vertex color', () => {
+  const texture = {
+    uv: Float32Array.of(.5, .5, .5, .5, .5, .5), width: 2, height: 2,
+    pixels: Uint8ClampedArray.of(255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 0, 0, 0, 0),
+  };
+  const colors = Float32Array.of(.5, .25, 1, .5, .25, 1, .5, .25, 1, 0, 0, 0);
+  const sampled = sampleParticleData({ positions: square, indices: triangle, texture, colors }, 8);
+  for (let i = 0; i < 8; i++) expectRgb(sampled.colors, i, [.25, .125, .5]);
+});
+
+test('repeat addressing wraps UVs and bilinear neighbors across seams; clamp keeps the edge texel', () => {
+  const pixels = Uint8ClampedArray.of(255, 0, 0, 255, 0, 0, 255, 255);
+  const asset = { positions: square, indices: triangle };
+  for (const [u, repeated, clamped] of [
+    [1.25, [1, 0, 0], [0, 0, 1]],
+    [-.25, [0, 0, 1], [1, 0, 0]],
+    [0, [.5, 0, .5], [1, 0, 0]],
+  ]) {
+    const texture = { uv: Float32Array.of(u, .5, u, .5, u, .5), width: 2, height: 1, pixels };
+    expectRgb(sampleParticleData({ ...asset, texture: { ...texture, wrap: 'repeat' } }, 1).colors, 0, repeated);
+    expectRgb(sampleParticleData({ ...asset, texture: { ...texture, wrap: 'clamp' } }, 1).colors, 0, clamped);
+  }
+});
+
+function sortedAppearance(positions, colors) {
+  return Array.from({ length: positions.length / 3 }, (_, i) =>
+    [...positions.slice(3 * i, 3 * i + 3), ...colors.slice(3 * i, 3 * i + 3)].join(',')).sort();
+}
+
+test('pair and joint assignments carry colors by particle index when XYZ positions coincide', () => {
+  const inputs = [
+    { positions: Float64Array.of(0, 0, 0, 0, 0, 0, 3, 2, 1), colors: Float32Array.of(1, 0, 0, 0, 1, 0, 0, 0, 1) },
+    { positions: Float64Array.of(8, 2, 1, 5, 0, 0, 5, 0, 0), colors: Float32Array.of(0, 0, 1, 0, 1, 0, 1, 0, 0) },
+    { positions: Float64Array.of(-5, 0, 0, -2, 2, 1, -5, 0, 0), colors: Float32Array.of(0, 1, 0, 0, 0, 1, 1, 0, 0) },
+  ];
+  for (const shapes of [inputs.slice(0, 2), inputs]) {
+    const endpoints = prepareParticleTransport(shapes);
+    const count = shapes.length;
+    assert.equal(endpoints.length, 2 * count);
+    assert.deepEqual(endpoints.slice(0, count), prepareParticleTransport(shapes.map(({ positions }) => ({ positions }))));
+    shapes.forEach((shape, i) => {
+      const sampled = sampleParticleData(shape);
+      assert.deepEqual(sortedAppearance(endpoints[i], endpoints[count + i]), sortedAppearance(sampled.positions, sampled.colors));
+    });
+  }
+});
+
+test('display detail keeps eight local samples per matched carrier without changing the 384-point plan', () => {
+  const colors = Float32Array.of(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0);
+  const a = { positions: square, indices: triangle, colors };
+  const b = { positions: square.map((value, i) => value + (i % 3 === 0 ? 2 : 0)), indices: triangle };
+  const [coarseA, coarseB, coarseColorA, coarseColorB, detailA, detailB, detailColorA, detailColorB] =
+    prepareParticleTransport([a, b]);
+  assert.equal(coarseA.length, 3 * defaultParticleCount);
+  assert.equal(detailA.length, coarseA.length * detailParticlesPerSample);
+  assert.equal(detailB.length, detailA.length);
+  assert.deepEqual([coarseA, coarseB], prepareParticleTransport([{ ...a, colors: undefined }, b]));
+  assert.deepEqual(coarseColorA, sampleParticleData(a).colors);
+  assert.ok(detailA.some((value, i) =>
+    value !== coarseA[3 * Math.floor(i / (3 * detailParticlesPerSample)) + i % 3]));
+
+  for (let i = 0; i < detailA.length / 3; i++) {
+    const [x, y] = detailA.slice(3 * i, 3 * i + 2);
+    expectRgb(detailColorA, i, [1 - x - y, x, y]);
+    expectRgb(detailColorB, i, [...coarseColorB.slice(0, 3)]);
+    const carrier = Math.floor(i / detailParticlesPerSample);
+    const distance = (j) => (x - coarseA[3 * j]) ** 2 + (y - coarseA[3 * j + 1]) ** 2;
+    const anchorDistance = distance(carrier);
+    let nearest = Infinity;
+    for (let j = 0; j < defaultParticleCount; j++) nearest = Math.min(nearest, distance(j));
+    assert.ok(anchorDistance <= nearest + 1e-14);
+  }
 });

@@ -2,6 +2,21 @@ import type { Locale } from './i18n';
 
 // Import and worker errors retain their diagnostic information until they reach the UI.
 const japanese: Record<string, string> = {
+  'Choose exactly one OBJ or XYZ file.': '形状は OBJ または XYZ ファイルを 1 つ選んでください。',
+  'Only OBJ files can be paired with a material or texture image.': 'MTL や画像と一緒に読み込めるのは OBJ です。',
+  'Use one optional MTL file and one PNG, JPEG, WebP, or AVIF image.': 'PNG・JPEG・WebP・AVIF の画像を 1 つ選んでください。MTL も 1 つ追加できます。',
+  'Select the MTL file referenced by the OBJ.': 'OBJ が参照している MTL ファイルを選んでください。',
+  'Textured OBJ import supports one material.': 'テクスチャ付き OBJ に指定できるマテリアルは 1 つです。',
+  'The OBJ material is missing from the selected MTL file.': 'OBJ で指定したマテリアルが、選んだ MTL 内に見つかりません。',
+  'The selected MTL material needs a map_Kd base-color image.': 'MTL のマテリアルに map_Kd でカラー画像を指定してください。',
+  'Unsupported map_Kd texture options.': 'map_Kd に未対応のテクスチャオプションがあります。',
+  'Invalid map_Kd UV transform.': 'map_Kd の UV 変換が無効です。',
+  'Textured OBJ needs a UV coordinate on every face corner.': 'テクスチャ付き OBJ には各面の各頂点に UV 座標が必要です。',
+  'The texture image could not be decoded.': 'テクスチャ画像をデコードできませんでした。',
+  'The browser could not read the texture image.': 'ブラウザーがテクスチャ画像を読み取れませんでした。',
+  'Expected one finite RGB color per vertex.': '各頂点に有効な RGB 値を指定してください。',
+  'Expected a texture image and one UV pair per triangle corner.': 'テクスチャ画像と三角形の各頂点の UV 座標が必要です。',
+  'Each particle needs one RGB color.': '各粒子に 1 組の RGB 値が必要です。',
   'This OBJ exceeds the 10 MB import limit.': 'この OBJ は読み込み上限の 10 MB を超えています。',
   'Point files must be 10 MB or smaller.': '点群ファイルは 10 MB 以下にしてください。',
   'Choose an OBJ or XYZ file for the point cloud.': '点群には OBJ または XYZ ファイルを選んでください。',
@@ -70,6 +85,8 @@ const japanese: Record<string, string> = {
 };
 
 const numbered: [RegExp, string][] = [
+  [/^Select the map_Kd image “(.+)”\.$/, 'map_Kd で指定した画像「$1」を選んでください。'],
+  [/^Face needs valid UV coordinates on line (\d+)\.$/, '$1 行目の面に有効な UV 座標が必要です。'],
   [/^Vertex coordinates are invalid on line (\d+)\.$/, '$1 行目の頂点座標が無効です。'],
   [/^Point coordinates are invalid on line (\d+)\.$/, '$1 行目の点の座標が無効です。'],
   [/^Point-cloud files support up to (.+) points\.$/, '読み込める点群は $1 点までです。'],

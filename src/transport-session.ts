@@ -1,7 +1,7 @@
-import type { Engine, Job, TransportInput } from './engine';
+import type { Engine, Job, SurfaceTexture, TransportInput } from './engine';
 import { tr } from './i18n';
 import { icon } from './icons';
-import { importPointCloud } from './point-cloud-io';
+import { importTransportFiles } from './transport-import';
 
 export interface TransportShape extends TransportInput { id: string; name: string }
 
@@ -18,6 +18,8 @@ interface Request {
 interface Plan {
   request: Request;
   endpoints: Float64Array[];
+  colors?: Float64Array[];
+  detail?: { endpoints: Float64Array[]; colors: Float64Array[] };
 }
 
 interface TransportControls {
@@ -37,13 +39,29 @@ function preferredMode(): TransportMode {
   return 'triangle';
 }
 
+function sameTexture(a: SurfaceTexture | undefined, b: SurfaceTexture | undefined) {
+  return a === b || Boolean(a && b && a.uv === b.uv && a.pixels === b.pixels &&
+    a.width === b.width && a.height === b.height && a.wrap === b.wrap);
+}
+
 function sameShape(a: TransportShape, b: TransportShape) {
-  return a.id === b.id && a.positions === b.positions && a.indices === b.indices;
+  return a.id === b.id && a.positions === b.positions && a.indices === b.indices &&
+    a.colors === b.colors && sameTexture(a.texture, b.texture);
 }
 
 function sameRequest(a: Request | undefined, b: Request | undefined) {
   return a === b || Boolean(a && b && a.selection === b.selection &&
     a.shapes.length === b.shapes.length && a.shapes.every((shape, i) => sameShape(shape, b.shapes[i])));
+}
+
+function blendArrays(output: Float32Array | Float64Array, arrays: Float64Array[], weights: readonly number[]) {
+  const [a, b, c] = arrays;
+  const [u, v, w] = weights;
+  if (c) {
+    for (let i = 0; i < output.length; i++) output[i] = u * a[i] + v * b[i] + w * c[i];
+  } else {
+    for (let i = 0; i < output.length; i++) output[i] = u * a[i] + v * b[i];
+  }
 }
 
 /** Equal-mass point sets in transport order. Changing blend weights only moves the particles. */
@@ -71,8 +89,13 @@ export class TransportSession {
   private readonly slider = document.querySelector<HTMLInputElement>('#transport-time')!;
   private readonly play = document.querySelector<HTMLButtonElement>('#transport-play')!;
   private points: Float64Array | null = null;
+  private rgb?: Float32Array;
+  private detailPoints?: Float64Array;
+  private detailRgb?: Float32Array;
 
-  constructor(private readonly engine: Pick<Engine, 'run'>, private readonly draw: (points: Float64Array | null, frame: boolean) => void,
+  constructor(private readonly engine: Pick<Engine, 'run'>,
+    private readonly draw: (points: Float64Array | null, frame: boolean, colors?: Float32Array,
+      framingEndpoints?: readonly Float64Array[]) => void,
     private readonly reportError: (error: unknown) => void, private readonly controls?: TransportControls) {
     this.selectors.forEach((select, slot) => select?.addEventListener('change', () => {
       if (!this.active || slot >= this.selection.ids.length) return;
@@ -97,13 +120,12 @@ export class TransportSession {
     const file = document.querySelector<HTMLInputElement>('#cloud-file')!;
     document.getElementById('transport-import')!.addEventListener('click', () => file.click());
     file.addEventListener('change', async () => {
-      const input = file.files?.[0];
+      const files = Array.from(file.files ?? []);
       file.value = '';
-      if (!input || !this.active || this.study) return;
+      if (!files.length || !this.active || this.study) return;
       const revision = this.contextRevision;
       try {
-        if (input.size > 10_000_000) throw new Error('Point files must be 10 MB or smaller.');
-        const data = importPointCloud(await input.text(), input.name);
+        const data = await importTransportFiles(files);
         if (this.contextRevision !== revision) return;
         const shape = { ...data, id: crypto.randomUUID() };
         this.uploads.push(shape);
@@ -153,7 +175,7 @@ export class TransportSession {
       this.contextRevision++;
       this.active = false;
       this.request = undefined;
-      this.points = null;
+      this.clearPreview();
       this.failed = false;
       this.stop();
     }
@@ -166,6 +188,7 @@ export class TransportSession {
   }
 
   get displayed() { return this.points; }
+  get displayedColors() { return this.rgb; }
   get progress() { return this.selection.progress; }
   get triangleMode() { return this.active && this.selection === this.regularTriangle; }
 
@@ -197,6 +220,10 @@ export class TransportSession {
     if (this.failed) return tr('Transport unavailable', '輸送を計算できません');
     if (!this.displayed) return tr('Matching particles…', '粒子の対応を計算中…');
     const n = this.displayed.length / 3;
+    if (this.detailPoints) {
+      const samples = (this.detailPoints.length / 3).toLocaleString();
+      return tr(`${n} transport particles · ${samples} display samples`, `輸送粒子 ${n} 個 · 表示 ${samples} 点`);
+    }
     return tr(`${n} particles`, `粒子 ${n} 個`);
   }
 
@@ -212,10 +239,15 @@ export class TransportSession {
     }
     this.request = request;
     this.failed = !request;
-    this.points = null;
+    this.clearPreview();
     this.stop();
     this.draw(null, false);
     if (request) void this.prepare();
+  }
+
+  private clearPreview() {
+    this.points = null;
+    this.rgb = this.detailRgb = this.detailPoints = undefined;
   }
 
   private async prepare() {
@@ -228,19 +260,31 @@ export class TransportSession {
           if (!sameRequest(this.plans.get(request.selection)?.request, request)) {
             const [from, to, third] = request.shapes;
             const job: Job = third ? { type: 'transport-mix', shapes: [from, to, third] } : { type: 'transport', from, to };
-            const endpoints = await this.engine.run(job);
+            const output = await this.engine.run(job);
             if (request !== this.request) continue;
-            const length = endpoints[0]?.length ?? 0;
-            if (!length || length % 3 || endpoints.length !== request.shapes.length || endpoints.some(points => points.length !== length)) {
+            const count = request.shapes.length;
+            const length = output[0]?.length ?? 0;
+            const withDetail = output.length === 4 * count;
+            const coarse = withDetail ? output.slice(0, 2 * count) : output;
+            const dense = withDetail ? output.slice(2 * count) : [];
+            const denseLength = dense[0]?.length ?? 0;
+            if (!length || length % 3 || (coarse.length !== count && coarse.length !== 2 * count)
+              || coarse.some(array => array.length !== length)
+              || (withDetail && (denseLength < length || denseLength % length || dense.some(array => array.length !== denseLength)))) {
               throw new Error('The particle preview needs nonempty finite XYZ positions.');
             }
-            this.plans.set(request.selection, { request, endpoints });
+            this.plans.set(request.selection, {
+              request,
+              endpoints: coarse.slice(0, count),
+              colors: coarse.length === 2 * count ? coarse.slice(count) : undefined,
+              detail: withDetail ? { endpoints: dense.slice(0, count), colors: dense.slice(count) } : undefined,
+            });
           }
           this.paint(true);
         } catch (error) {
           if (request !== this.request) continue;
           this.plans.delete(request.selection);
-          this.points = null;
+          this.clearPreview();
           this.failed = true;
           this.refreshControls();
           this.draw(null, false);
@@ -254,16 +298,21 @@ export class TransportSession {
   private paint(frame = false) {
     const plan = this.plans.get(this.selection);
     if (!plan || !this.active || !sameRequest(plan.request, this.request)) return;
-    const [a, b, c] = plan.endpoints;
-    this.points ??= new Float64Array(a.length);
-    if (c) {
-      const [u, v, w] = this.weights;
-      for (let i = 0; i < a.length; i++) this.points[i] = u * a[i] + v * b[i] + w * c[i];
-    } else {
-      const progress = this.progress;
-      for (let i = 0; i < a.length; i++) this.points[i] = (1 - progress) * a[i] + progress * b[i];
+    const weights = this.triangleMode ? this.weights : [1 - this.progress, this.progress];
+    this.points ??= new Float64Array(plan.endpoints[0].length);
+    blendArrays(this.points, plan.endpoints, weights);
+    if (plan.colors) {
+      this.rgb ??= new Float32Array(this.points.length);
+      blendArrays(this.rgb, plan.colors, weights);
     }
-    this.draw(this.points, frame);
+    if (plan.detail) {
+      this.detailPoints ??= new Float64Array(plan.detail.endpoints[0].length);
+      this.detailRgb ??= new Float32Array(this.detailPoints.length);
+      blendArrays(this.detailPoints, plan.detail.endpoints, weights);
+      blendArrays(this.detailRgb, plan.detail.colors, weights);
+    }
+    const framingEndpoints = frame ? plan.detail?.endpoints ?? plan.endpoints : undefined;
+    this.draw(this.detailPoints ?? this.points, frame, this.detailRgb ?? this.rgb, framingEndpoints);
     this.refreshControls();
   }
 

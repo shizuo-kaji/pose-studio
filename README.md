@@ -9,8 +9,9 @@ Edit a mesh, save a pose, and blend the shapes in your browser. Start with a pen
 ## Try it
 
 - **Pose a mesh.** Move the penguin’s flipper and save the pose. Deformation tools include surface ARAP, dual-quaternion skinning, probes, cages, collision, Poisson MLS, and ShapeFlow.
+- **Compare handle weights.** In Probe, DQ Skinning, or Poisson MLS, switch from **Euclidean distance** to **Surface Laplacian**. Try pulling a flipper close to the body and watch how far the motion travels along the mesh.
 - **Blend saved poses.** Scrub the timeline to compare linear, shape-preserving, and shape-matching interpolation, or drag a point in the N-way polygon to mix several poses.
-- **Mix different shapes.** Choose **Interpolate → Optimal Transport** and move the point inside the triangle. Each corner gives you one of the three shapes. The center mixes all three equally. You can also blend OBJ or XYZ point clouds and export the result as OBJ.
+- **Mix different shapes.** Choose **Interpolate → Optimal Transport** and move the point inside the triangle to blend the penguin, spiral, and sprout, including their colors. To try an image texture, select a UV-mapped triangular OBJ and its image together under **Add OBJ or XYZ**. Include the MTL if available. You can export the blended particles with vertex colors as OBJ.
 
 ## Run locally
 

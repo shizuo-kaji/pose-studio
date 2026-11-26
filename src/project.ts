@@ -2,6 +2,7 @@ import type { Constraint } from './algorithms/deformation';
 import type { CageTriangle } from './algorithms/cage-deformation';
 import type { DemoHandle, DemoMesh } from './demos';
 import type { Vec3 } from './viewport';
+import { appendVertexColor, vertexColors } from './vertex-colors.ts';
 
 export interface EditablePose {
   handles: readonly StudioHandle[];
@@ -11,6 +12,7 @@ export interface EditablePose {
 }
 
 export type DeformMethod = 'arap' | 'dq' | 'collision' | 'probe' | 'cage' | 'poisson' | 'flow';
+export type WeightMode = 'euclidean' | 'laplacian';
 
 export interface StudioHandle extends DemoHandle {
   anchor?: Vec3;
@@ -18,6 +20,7 @@ export interface StudioHandle extends DemoHandle {
 
 export interface EditRig {
   method: DeformMethod;
+  weightMode?: WeightMode;
   rest: Float64Array;
   rotations: readonly Vec3[];
   scales?: readonly Vec3[];
@@ -36,6 +39,7 @@ export interface Pose extends EditablePose {
 
 export interface StudioMesh extends DemoMesh {
   sourceSpace?: { center: Vec3; extent: number };
+  hasVertexColors?: boolean;
 }
 
 export interface Project {
@@ -80,6 +84,7 @@ export function toConstraints(rest: Float64Array, handles: readonly DemoHandle[]
 
 export function importObj(source: string, filename: string): StudioMesh {
   const vertices: number[] = [];
+  const channels: number[] = [];
   const faces: { indices: number[]; line: number }[] = [];
   const capacity = 12000;
   for (const [line, raw] of source.split(/\r?\n/).entries()) {
@@ -91,6 +96,7 @@ export function importObj(source: string, filename: string): StudioMesh {
         throw new Error(`Vertex coordinates are invalid on line ${line + 1}.`);
       }
       vertices.push(...parts.slice(0, 3).map(Number));
+      appendVertexColor(channels, parts);
       if (vertices.length > capacity * 3) throw new Error(`This editor supports OBJ files up to ${capacity.toLocaleString()} vertices.`);
     } else if (tag === 'f') {
       if (parts.length !== 3) throw new Error(`Face on line ${line + 1} has ${parts.length} corners. Triangulate the mesh before importing.`);
@@ -119,7 +125,7 @@ export function importObj(source: string, filename: string): StudioMesh {
   const extent = Math.max(...max.map((value, axis) => value / 2 - min[axis] / 2));
   if (!(extent > 0) || !Number.isFinite(extent)) throw new Error('This OBJ has no usable spatial extent.');
   const positions = Float64Array.from(vertices, (value, i) => (value - center[i % 3]) / extent * 1.5);
-  const colors = Float32Array.from(vertices, (_, i) => [.27, .31, .60][i % 3]);
+  const colors = vertexColors(channels);
   const triangles: number[] = [];
   for (const { indices: [a, b, c], line } of faces) {
     if (Math.max(a, b, c) >= vertices.length / 3) throw new Error(`Face refers to a missing vertex on line ${line}.`);
@@ -138,12 +144,17 @@ export function importObj(source: string, filename: string): StudioMesh {
     name: filename.replace(/\.obj$/i, '').trim() || 'Imported mesh',
     description: 'Imported OBJ · Add surface handles to start shaping it.',
     positions,
-    colors,
+    colors: colors ?? defaultImportColors(positions),
+    hasVertexColors: Boolean(colors),
     indices: Uint32Array.from(triangles),
     handles: [],
     poses: [{ name: 'Rest', offsets: [] }],
     sourceSpace: { center, extent },
   };
+}
+
+function defaultImportColors(positions: ArrayLike<number>) {
+  return Float32Array.from(positions, (_, i) => [.27, .31, .60][i % 3]);
 }
 
 export function exportObj(mesh: StudioMesh, positions: Float64Array) {
@@ -167,6 +178,7 @@ interface StoredPose extends Omit<Pose, 'positions' | 'rig'> {
 }
 interface StoredMesh {
   name: string;
+  colors?: number[];
   positions: number[];
   indices: number[];
   sourceSpace: StudioMesh['sourceSpace'];
@@ -188,6 +200,7 @@ export function persistProject(project: Project) {
       stored.mesh = {
         name: mesh.name,
         positions: Array.from(mesh.positions),
+        colors: mesh.hasVertexColors ? Array.from(mesh.colors) : undefined,
         indices: Array.from(mesh.indices),
         sourceSpace: mesh.sourceSpace,
       };
@@ -228,13 +241,15 @@ export function restoreProject(id: string, suppliedMesh?: DemoMesh): Project | n
     let mesh: StudioMesh | undefined = suppliedMesh;
     if ((id === 'imported' || id.startsWith('imported-')) && data.mesh?.positions?.length && data.mesh.indices?.length) {
       const saved = data.mesh;
+      const hasVertexColors = Array.isArray(saved.colors) && saved.colors.length === saved.positions.length && saved.colors.every(Number.isFinite);
       mesh = {
         id,
         name: saved.name,
         description: 'Imported OBJ · Add surface handles to start shaping it.',
         positions: Float64Array.from(saved.positions),
         indices: Uint32Array.from(saved.indices),
-        colors: Float32Array.from(saved.positions, (_, i) => [.27, .31, .60][i % 3]),
+        colors: hasVertexColors ? Float32Array.from(saved.colors!) : defaultImportColors(saved.positions),
+        hasVertexColors,
         handles: [],
         poses: [],
         sourceSpace: saved.sourceSpace,
